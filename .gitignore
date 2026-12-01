@@ -1,0 +1,6 @@
+.env
+/chatbot
+/bin/
+/papers/
+.idea/
+.vscode/
