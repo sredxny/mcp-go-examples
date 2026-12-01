@@ -1,12 +1,13 @@
 // Command mcp-chatbot is the Go version of mcp_chatbot.py from the lessons
-// "Creating an MCP Client" and "Connecting the MCP Chatbot to Reference
-// Servers".
+// "Creating an MCP Client", "Connecting the MCP Chatbot to Reference Servers"
+// and "Adding Prompt and Resource Features".
 //
 // It is the chatbot of the first lesson with its tools taken out. At start-up
 // it reads server_config.json, launches every MCP server listed there as a
 // child process, asks each for its tools and gives the combined list to the
 // model. When the model asks for a tool, the chatbot forwards the call to the
-// server that owns it.
+// server that owns it. The user can also read a server's resources with
+// "@name" and run its prompts with "/prompt" (see commands.go).
 //
 //	you  <->  mcp-chatbot  <->  Claude            (HTTPS, needs the API key)
 //	               |
@@ -35,17 +36,50 @@ const (
 	defaultConfig = "server_config.json"
 )
 
-// chatbot is the MCP_ChatBot class of the lesson. The last three fields are
+// chatbot is the MCP_ChatBot class of the lesson. Everything after model is
 // empty until the connections are made.
+//
+// Python keeps one dictionary that maps tool names, prompt names and resource
+// URIs to sessions. Here each kind has its own map, so a tool and a prompt
+// with the same name (the fetch server has both, called "fetch") cannot
+// overwrite each other.
 type chatbot struct {
 	client anthropic.Client
 	model  string
 	// sessions holds one connection per MCP server.
 	sessions []*mcp.ClientSession
+
 	// tools is every tool of every server, in the shape the model expects.
 	tools []anthropic.ToolUnionParam
 	// toolSession says which server owns each tool name.
 	toolSession map[string]*mcp.ClientSession
+
+	// prompts is every prompt of every server, kept to show with /prompts.
+	prompts []*mcp.Prompt
+	// promptSession says which server owns each prompt name.
+	promptSession map[string]*mcp.ClientSession
+
+	// resourceSession says which server owns each fixed resource URI.
+	resourceSession map[string]*mcp.ClientSession
+	// templates says which server owns each family of resource URIs.
+	templates []resourceTemplate
+}
+
+// resourceTemplate is one templated resource, such as papers://{topic}.
+// prefix is the fixed part before the first "{": here "papers://".
+type resourceTemplate struct {
+	prefix  string
+	session *mcp.ClientSession
+}
+
+func newChatbot(client anthropic.Client, model string) *chatbot {
+	return &chatbot{
+		client:          client,
+		model:           model,
+		toolSession:     map[string]*mcp.ClientSession{},
+		promptSession:   map[string]*mcp.ClientSession{},
+		resourceSession: map[string]*mcp.ClientSession{},
+	}
 }
 
 func main() {
@@ -72,11 +106,7 @@ func run(ctx context.Context, configPath string) error {
 		return err
 	}
 
-	bot := &chatbot{
-		client:      anthropic.NewClient(),
-		model:       model,
-		toolSession: map[string]*mcp.ClientSession{},
-	}
+	bot := newChatbot(anthropic.NewClient(), model)
 	// Whatever happens next, stop the servers that did start.
 	defer bot.close()
 
@@ -86,9 +116,11 @@ func run(ctx context.Context, configPath string) error {
 	return bot.chatLoop(ctx)
 }
 
-// chatLoop is chat_loop: read a question, answer it, repeat until "quit".
+// chatLoop is chat_loop: read a line, act on it, repeat until "quit".
 func (b *chatbot) chatLoop(ctx context.Context) error {
 	fmt.Println("Type your queries or 'quit' to exit.")
+	fmt.Println("Use @folders to see the saved topics and @<topic> to see its papers.")
+	fmt.Println("Use /prompts to list prompts and /prompt <name> <arg=value> to run one.")
 	input := bufio.NewScanner(os.Stdin)
 
 	for {
@@ -103,7 +135,7 @@ func (b *chatbot) chatLoop(ctx context.Context) error {
 		if query == "" {
 			continue
 		}
-		if err := b.processQuery(ctx, query); err != nil {
+		if err := b.handleInput(ctx, query); err != nil {
 			fmt.Println("\nError:", err)
 		}
 	}

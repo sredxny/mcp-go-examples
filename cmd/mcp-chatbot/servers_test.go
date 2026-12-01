@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -40,7 +41,7 @@ func fakeSession(t *testing.T, serverName string, toolNames ...string) *mcp.Clie
 }
 
 func newTestBot() *chatbot {
-	return &chatbot{toolSession: map[string]*mcp.ClientSession{}}
+	return newChatbot(anthropic.Client{}, "test-model")
 }
 
 func TestToolCallsGoToTheServerThatOwnsTheTool(t *testing.T) {

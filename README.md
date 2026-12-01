@@ -17,6 +17,7 @@ course notebooks.
 | Creating an MCP Server | `cmd/research-server` | The same two tools behind an MCP server that talks over stdio. |
 | Creating an MCP Client | `cmd/mcp-chatbot` | The chatbot with its tools removed. It starts the server, reads its tool list and forwards the model's tool calls to it. |
 | Connecting the MCP Chatbot to Reference Servers | `cmd/mcp-chatbot`, `server_config.json` | The same chatbot connected to several servers at once: our research server plus the reference filesystem and fetch servers. It records which server owns each tool. |
+| Adding Prompt and Resource Features | `cmd/research-server`, `cmd/mcp-chatbot` | The other two things an MCP server can offer. The server gains two resources (`papers://folders`, `papers://{topic}`) and a prompt (`generate_search_prompt`); the chatbot gains the `@` and `/prompt` commands to use them. |
 
 Later lessons change `cmd/mcp-chatbot` in place, as the course does with
 `mcp_chatbot.py`. The git history has one commit per lesson.
@@ -84,6 +85,16 @@ to mcp_summary.md, and search for 2 papers about one term you find there.
 
 The file uses the `mcpServers` layout that Claude Desktop and other MCP
 clients use, so entries from a server's documentation can be pasted in.
+
+Besides plain questions, `mcp-chatbot` accepts these commands. None of the
+first three calls the model:
+
+| You type | What happens |
+|---|---|
+| `@folders` | Reads the resource `papers://folders`: the topics with saved papers. |
+| `@<topic>` | Reads `papers://<topic>`: the papers saved for that topic. |
+| `/prompts` | Lists the prompts of every connected server and their arguments. |
+| `/prompt <name> <arg=value> ...` | Asks the server for the filled-in prompt and sends it to the model. Example: `/prompt generate_search_prompt topic=math num_papers=3`. |
 
 ## Configuration
 

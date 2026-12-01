@@ -1,10 +1,13 @@
 // Command research-server is the Go version of research_server.py from the
-// lesson "Creating an MCP Server".
+// lessons "Creating an MCP Server" and "Adding Prompt and Resource Features".
 //
 // It takes the two functions of the chatbot lesson and puts them behind the
-// MCP protocol. The server knows nothing about any model: it only answers two
-// kinds of requests from a client, "which tools do you have?" (tools/list)
-// and "run this tool with these arguments" (tools/call).
+// MCP protocol. The server knows nothing about any model: it only answers
+// requests from a client. It offers the three kinds of things MCP defines:
+//
+//   - tools (this file): actions the model may ask to run;
+//   - resources (resources.go): read-only data the application may read;
+//   - prompts (prompts.go): ready-made instructions the user may pick.
 package main
 
 import (
@@ -49,7 +52,7 @@ func main() {
 	}
 }
 
-// newServer builds the MCP server and registers the two tools.
+// newServer builds the MCP server and registers its tools, resources and prompt.
 func newServer(store *papers.Store) *mcp.Server {
 	// mcp = FastMCP("research") in Python.
 	server := mcp.NewServer(&mcp.Implementation{Name: "research", Version: "v0.1.0"}, nil)
@@ -64,6 +67,9 @@ func newServer(store *papers.Store) *mcp.Server {
 		Name:        "extract_info",
 		Description: "Search for information about a specific paper across all topic directories.",
 	}, extractInfo(store))
+
+	addResources(server, store)
+	addPrompts(server)
 
 	return server
 }

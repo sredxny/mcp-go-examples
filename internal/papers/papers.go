@@ -74,8 +74,7 @@ func (s *Store) Search(ctx context.Context, topic string, maxResults int) ([]str
 		return nil, err
 	}
 
-	// Same folder name as the Python code: lower case, spaces become "_".
-	topicDir := filepath.Join(s.Dir, strings.ReplaceAll(strings.ToLower(topic), " ", "_"))
+	topicDir := filepath.Join(s.Dir, FolderName(topic))
 	if err := os.MkdirAll(topicDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create topic folder: %w", err)
 	}
@@ -232,4 +231,56 @@ func (s *Store) query(ctx context.Context, topic string, maxResults int) ([]entr
 		return nil, fmt.Errorf("decode arXiv answer: %w", err)
 	}
 	return f.Entries, nil
+}
+
+// ErrNoTopic is returned by Papers when nothing is saved for a topic.
+var ErrNoTopic = errors.New("no papers saved for this topic")
+
+// FolderName turns a topic into the name of its folder under Dir: lower case,
+// spaces become "_". Search saves under this name, so "Quantum Physics" and
+// "quantum_physics" are the same topic.
+func FolderName(topic string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(topic)), " ", "_")
+}
+
+// Topics lists the topics that have saved papers, in alphabetical order.
+func (s *Store) Topics() ([]string, error) {
+	entries, err := os.ReadDir(s.Dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil // Nothing was ever searched.
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list %s: %w", s.Dir, err)
+	}
+
+	var topics []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(s.Dir, entry.Name(), infoFileName)); err == nil {
+			topics = append(topics, entry.Name())
+		}
+	}
+	return topics, nil // os.ReadDir already returns names sorted.
+}
+
+// Papers returns everything saved for one topic, keyed by paper ID. It returns
+// ErrNoTopic when the topic has no saved papers.
+func (s *Store) Papers(topic string) (map[string]Info, error) {
+	folder := FolderName(topic)
+	// The topic can come from outside (a resource URI), so it must name one
+	// folder directly under Dir and nothing else: no "..", no separators.
+	if folder == "" || folder == "." || folder == ".." || strings.ContainsAny(folder, `/\`) {
+		return nil, fmt.Errorf("invalid topic %q: %w", topic, ErrNoTopic)
+	}
+
+	saved, err := readInfoFile(filepath.Join(s.Dir, folder, infoFileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("topic %q: %w", topic, ErrNoTopic)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return saved, nil
 }

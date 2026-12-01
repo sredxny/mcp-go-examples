@@ -3,6 +3,7 @@ package papers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -175,5 +176,87 @@ func TestExtractWithoutPapersFolder(t *testing.T) {
 	}
 	if !strings.Contains(got, "no saved information") {
 		t.Errorf("Extract = %q", got)
+	}
+}
+
+func TestTopics(t *testing.T) {
+	store, _ := newTestStore(t, http.StatusOK, atomFixture)
+
+	topics, err := store.Topics()
+	if err != nil || len(topics) != 0 {
+		t.Fatalf("Topics before any search = %v, %v; want none", topics, err)
+	}
+
+	for _, topic := range []string{"Physics", "applied math"} {
+		if _, err := store.Search(context.Background(), topic, 1); err != nil {
+			t.Fatalf("Search: %v", err)
+		}
+	}
+	// A folder without papers_info.json and a loose file are not topics.
+	if err := os.MkdirAll(filepath.Join(store.Dir, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	topics, err = store.Topics()
+	if err != nil {
+		t.Fatalf("Topics: %v", err)
+	}
+	if want := []string{"applied_math", "physics"}; !reflect.DeepEqual(topics, want) {
+		t.Errorf("Topics = %v, want %v", topics, want)
+	}
+}
+
+func TestTopicsWithoutPapersFolder(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "missing"))
+	topics, err := store.Topics()
+	if err != nil || len(topics) != 0 {
+		t.Errorf("Topics = %v, %v; want none and no error", topics, err)
+	}
+}
+
+func TestPapers(t *testing.T) {
+	store, _ := newTestStore(t, http.StatusOK, atomFixture)
+	if _, err := store.Search(context.Background(), "Quantum Physics", 2); err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	// A file outside the papers folder that a path trick could reach.
+	outside := filepath.Join(filepath.Dir(store.Dir), "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "papers_info.json"), []byte(`{"x":{"title":"secret"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		topic     string
+		wantCount int
+		wantErr   bool
+	}{
+		{name: "folder name", topic: "quantum_physics", wantCount: 2},
+		{name: "topic as typed", topic: "Quantum Physics", wantCount: 2},
+		{name: "unknown topic", topic: "biology", wantErr: true},
+		{name: "empty topic", topic: " ", wantErr: true},
+		{name: "parent folder", topic: "..", wantErr: true},
+		{name: "path outside the papers folder", topic: "../outside", wantErr: true},
+		{name: "nested path", topic: "quantum_physics/..", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := store.Papers(tt.topic)
+			if tt.wantErr {
+				if !errors.Is(err, ErrNoTopic) {
+					t.Errorf("err = %v, want ErrNoTopic (got %d papers)", err, len(got))
+				}
+				return
+			}
+			if err != nil || len(got) != tt.wantCount {
+				t.Errorf("Papers = %d papers, %v; want %d", len(got), err, tt.wantCount)
+			}
+		})
 	}
 }

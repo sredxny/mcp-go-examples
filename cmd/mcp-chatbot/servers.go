@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -89,9 +90,9 @@ func (b *chatbot) connectToServer(ctx context.Context, name string, server serve
 	return nil
 }
 
-// addSession asks a connected server for its tools and records, for each one,
-// which session it came from. That record (toolSession) is what lets
-// handleContent send a tool call to the right server later.
+// addSession asks a connected server what it offers and records, for each
+// tool, prompt and resource, which session it came from. Those records are
+// what let the chatbot send each later request to the right server.
 func (b *chatbot) addSession(ctx context.Context, name string, session *mcp.ClientSession) error {
 	tools, err := listTools(ctx, session)
 	if err != nil {
@@ -114,6 +115,78 @@ func (b *chatbot) addSession(ctx context.Context, name string, session *mcp.Clie
 
 	b.sessions = append(b.sessions, session)
 	fmt.Printf("Connected to %s with tools: %v\n", name, added)
+
+	// A server says in the handshake which kinds of things it offers. Not
+	// every server has prompts or resources (the filesystem server has
+	// neither), so only ask for what it announced. A failure here is
+	// reported and the server is kept: its tools still work.
+	capabilities := session.InitializeResult().Capabilities
+	if capabilities.Prompts != nil {
+		if err := b.addPrompts(ctx, name, session); err != nil {
+			fmt.Printf("Could not list the prompts of %s: %v\n", name, err)
+		}
+	}
+	if capabilities.Resources != nil {
+		if err := b.addResources(ctx, name, session); err != nil {
+			fmt.Printf("Could not list the resources of %s: %v\n", name, err)
+		}
+	}
+	return nil
+}
+
+// addPrompts records the prompts of one server (prompts/list).
+func (b *chatbot) addPrompts(ctx context.Context, name string, session *mcp.ClientSession) error {
+	res, err := session.ListPrompts(ctx, nil)
+	if err != nil {
+		return err
+	}
+
+	var added []string
+	for _, prompt := range res.Prompts {
+		if _, taken := b.promptSession[prompt.Name]; taken {
+			fmt.Printf("Skipping prompt %s of %s: another server already has that name\n", prompt.Name, name)
+			continue
+		}
+		b.promptSession[prompt.Name] = session
+		b.prompts = append(b.prompts, prompt)
+		added = append(added, prompt.Name)
+	}
+	if len(added) > 0 {
+		fmt.Printf("  prompts: %v\n", added)
+	}
+	return nil
+}
+
+// addResources records the resources of one server. Fixed resources come
+// from resources/list. Templated ones, such as papers://{topic}, are listed
+// apart (resources/templates/list) because the server cannot enumerate them.
+func (b *chatbot) addResources(ctx context.Context, name string, session *mcp.ClientSession) error {
+	res, err := session.ListResources(ctx, nil)
+	if err != nil {
+		return err
+	}
+	var added []string
+	for _, resource := range res.Resources {
+		if _, taken := b.resourceSession[resource.URI]; taken {
+			fmt.Printf("Skipping resource %s of %s: another server already has that URI\n", resource.URI, name)
+			continue
+		}
+		b.resourceSession[resource.URI] = session
+		added = append(added, resource.URI)
+	}
+
+	templates, err := session.ListResourceTemplates(ctx, nil)
+	if err != nil {
+		return err
+	}
+	for _, template := range templates.ResourceTemplates {
+		prefix, _, _ := strings.Cut(template.URITemplate, "{")
+		b.templates = append(b.templates, resourceTemplate{prefix: prefix, session: session})
+		added = append(added, template.URITemplate)
+	}
+	if len(added) > 0 {
+		fmt.Printf("  resources: %v\n", added)
+	}
 	return nil
 }
 
