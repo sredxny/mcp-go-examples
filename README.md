@@ -16,6 +16,10 @@ course notebooks.
 | Chatbot Example | `cmd/chatbot` | A chatbot with two tools written inside it. The tool-use loop: the model asks for a tool, the program runs it and sends the result back. |
 | Creating an MCP Server | `cmd/research-server` | The same two tools behind an MCP server that talks over stdio. |
 | Creating an MCP Client | `cmd/mcp-chatbot` | The chatbot with its tools removed. It starts the server, reads its tool list and forwards the model's tool calls to it. |
+| Connecting the MCP Chatbot to Reference Servers | `cmd/mcp-chatbot`, `server_config.json` | The same chatbot connected to several servers at once: our research server plus the reference filesystem and fetch servers. It records which server owns each tool. |
+
+Later lessons change `cmd/mcp-chatbot` in place, as the course does with
+`mcp_chatbot.py`. The git history has one commit per lesson.
 
 The tools themselves (`search_papers` and `extract_info`) live in
 `internal/papers`. They search [arXiv](https://arxiv.org) and save what they
@@ -25,7 +29,8 @@ find under `papers/`.
 
 - Go 1.26 or later.
 - An Anthropic API key for the two chatbots. The server needs no key.
-- Node.js, only to run the MCP Inspector.
+- Node.js (`npx`), for the MCP Inspector and the reference filesystem server.
+- [uv](https://docs.astral.sh/uv/) (`uvx`), for the reference fetch server.
 
 ## Build and test
 
@@ -60,11 +65,25 @@ npx @modelcontextprotocol/inspector --cli ./bin/research-server --method tools/l
 ```bash
 export ANTHROPIC_API_KEY=...
 go run ./cmd/chatbot        # tools inside the chatbot
-go run ./cmd/mcp-chatbot    # tools on the MCP server (build the server first)
+go run ./cmd/mcp-chatbot    # tools on the MCP servers (build the research server first)
 ```
 
 Then ask, for example, `Search for 2 papers on physics and summarise the first one`.
 Type `quit` to leave.
+
+`mcp-chatbot` starts every server listed in `server_config.json`. Run it from
+the repository root: the research server path and the folder the filesystem
+server may touch (`.`) are both relative to where you start it. A server that
+fails to start is reported and skipped. With the three servers connected, a
+query can combine them:
+
+```text
+Fetch https://modelcontextprotocol.io/docs/learn/architecture, save a summary
+to mcp_summary.md, and search for 2 papers about one term you find there.
+```
+
+The file uses the `mcpServers` layout that Claude Desktop and other MCP
+clients use, so entries from a server's documentation can be pasted in.
 
 ## Configuration
 
@@ -73,7 +92,7 @@ Type `quit` to leave.
 | `ANTHROPIC_API_KEY` | chatbots | none, required | Key for the Anthropic API. See `.env.example`. |
 | `ANTHROPIC_MODEL` | chatbots | `claude-opus-5-5` | Model to use. |
 | `PAPERS_DIR` | `research-server` | `papers` | Folder where papers are saved. |
-| `-server` flag | `mcp-chatbot` | `./bin/research-server` | Command that starts the MCP server. |
+| `-config` flag | `mcp-chatbot` | `server_config.json` | File that lists the MCP servers to start. |
 
 ## Differences from the course
 

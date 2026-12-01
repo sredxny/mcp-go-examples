@@ -1,14 +1,18 @@
-// Command mcp-chatbot is the Go version of mcp_chatbot.py from the lesson
-// "Creating an MCP Client".
+// Command mcp-chatbot is the Go version of mcp_chatbot.py from the lessons
+// "Creating an MCP Client" and "Connecting the MCP Chatbot to Reference
+// Servers".
 //
 // It is the chatbot of the first lesson with its tools taken out. At start-up
-// it launches the research server as a child process, asks it for its tools
-// and gives that list to the model. When the model asks for a tool, the
-// chatbot forwards the call to the server instead of running Go code itself.
+// it reads server_config.json, launches every MCP server listed there as a
+// child process, asks each for its tools and gives the combined list to the
+// model. When the model asks for a tool, the chatbot forwards the call to the
+// server that owns it.
 //
 //	you  <->  mcp-chatbot  <->  Claude            (HTTPS, needs the API key)
 //	               |
-//	               +-------->  research-server    (stdio, child process)
+//	               +-------->  research-server    (stdio, our own server)
+//	               +-------->  filesystem server  (stdio, reference server)
+//	               +-------->  fetch server       (stdio, reference server)
 package main
 
 import (
@@ -17,7 +21,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
@@ -27,32 +30,35 @@ import (
 const (
 	// The lesson uses Claude 3.7 Sonnet, which is an old model.
 	// Set ANTHROPIC_MODEL to use another one.
-	defaultModel = "claude-opus-5-5"
-	maxTokens    = 16000
-	// The lesson starts the server with "uv run research_server.py".
-	defaultServer = "./bin/research-server"
+	defaultModel  = "claude-opus-5-5"
+	maxTokens     = 16000
+	defaultConfig = "server_config.json"
 )
 
-// chatbot is the MCP_ChatBot class of the lesson. session and tools are empty
-// until the connection to the server is made.
+// chatbot is the MCP_ChatBot class of the lesson. The last three fields are
+// empty until the connections are made.
 type chatbot struct {
-	client  anthropic.Client
-	model   string
-	session *mcp.ClientSession
-	tools   []anthropic.ToolUnionParam
+	client anthropic.Client
+	model  string
+	// sessions holds one connection per MCP server.
+	sessions []*mcp.ClientSession
+	// tools is every tool of every server, in the shape the model expects.
+	tools []anthropic.ToolUnionParam
+	// toolSession says which server owns each tool name.
+	toolSession map[string]*mcp.ClientSession
 }
 
 func main() {
-	server := flag.String("server", defaultServer, "command that starts the MCP server (may include arguments)")
+	configPath := flag.String("config", defaultConfig, "JSON file that lists the MCP servers to start")
 	flag.Parse()
 
-	if err := run(context.Background(), *server); err != nil {
+	if err := run(context.Background(), *configPath); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, serverCommand string) error {
+func run(ctx context.Context, configPath string) error {
 	if os.Getenv("ANTHROPIC_API_KEY") == "" && os.Getenv("ANTHROPIC_AUTH_TOKEN") == "" {
 		return fmt.Errorf("ANTHROPIC_API_KEY is not set (see .env.example)")
 	}
@@ -61,53 +67,23 @@ func run(ctx context.Context, serverCommand string) error {
 		model = defaultModel
 	}
 
-	bot := &chatbot{client: anthropic.NewClient(), model: model}
-	if err := bot.connect(ctx, serverCommand); err != nil {
+	servers, err := loadConfig(configPath)
+	if err != nil {
 		return err
 	}
-	// Closing the session closes the server's standard input, which stops it.
-	defer bot.session.Close()
 
+	bot := &chatbot{
+		client:      anthropic.NewClient(),
+		model:       model,
+		toolSession: map[string]*mcp.ClientSession{},
+	}
+	// Whatever happens next, stop the servers that did start.
+	defer bot.close()
+
+	if err := bot.connectToServers(ctx, servers); err != nil {
+		return err
+	}
 	return bot.chatLoop(ctx)
-}
-
-// connect is the first half of connect_to_server_and_run: start the server,
-// do the handshake and read its list of tools.
-func (b *chatbot) connect(ctx context.Context, serverCommand string) error {
-	args := strings.Fields(serverCommand)
-	if len(args) == 0 {
-		return fmt.Errorf("the server command is empty")
-	}
-
-	// StdioServerParameters + stdio_client in Python. The transport runs the
-	// command and keeps its standard input and output as the two "streams".
-	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Stderr = os.Stderr // The server's logs show up in this terminal.
-	transport := &mcp.CommandTransport{Command: cmd}
-
-	// ClientSession + session.initialize() in Python. Connect starts the
-	// process and does the initialize handshake in one call.
-	client := mcp.NewClient(&mcp.Implementation{Name: "mcp-chatbot", Version: "v0.1.0"}, nil)
-	session, err := client.Connect(ctx, transport, nil)
-	if err != nil {
-		return fmt.Errorf("start MCP server %q (build it first: go build -o bin/research-server ./cmd/research-server): %w", serverCommand, err)
-	}
-
-	tools, err := listTools(ctx, session)
-	if err != nil {
-		_ = session.Close()
-		return err
-	}
-
-	names := make([]string, 0, len(tools))
-	for _, tool := range tools {
-		names = append(names, tool.OfTool.Name)
-	}
-	fmt.Println("Connected to server with tools:", strings.Join(names, ", "))
-
-	b.session = session
-	b.tools = tools
-	return nil
 }
 
 // chatLoop is chat_loop: read a question, answer it, repeat until "quit".
@@ -168,7 +144,7 @@ func (b *chatbot) processQuery(ctx context.Context, query string) error {
 }
 
 // handleContent prints the text blocks of an answer and, for each tool the
-// model asked for, sends the call to the MCP server.
+// model asked for, sends the call to the MCP server that owns that tool.
 func (b *chatbot) handleContent(ctx context.Context, content []anthropic.ContentBlockUnion) []anthropic.ContentBlockParamUnion {
 	var toolResults []anthropic.ContentBlockParamUnion
 
@@ -180,8 +156,12 @@ func (b *chatbot) handleContent(ctx context.Context, content []anthropic.Content
 		case anthropic.ToolUseBlock:
 			fmt.Printf("Calling tool %s with args %s\n", block.Name, block.Input)
 
-			// This line is the lesson: session.call_tool(...) in Python.
-			result, failed := callTool(ctx, b.session, block.Name, block.Input)
+			// The model only gives a tool name. toolSession turns that name
+			// into the right server: self.tool_to_session[tool_name] in Python.
+			result, failed := fmt.Sprintf("no server offers a tool named %s", block.Name), true
+			if session, ok := b.toolSession[block.Name]; ok {
+				result, failed = callTool(ctx, session, block.Name, block.Input)
+			}
 			toolResults = append(toolResults, anthropic.NewToolResultBlock(block.ID, result, failed))
 		}
 	}

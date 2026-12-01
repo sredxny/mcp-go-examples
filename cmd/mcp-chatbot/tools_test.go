@@ -115,21 +115,3 @@ func TestCallTool(t *testing.T) {
 		})
 	}
 }
-
-func TestConnectErrors(t *testing.T) {
-	tests := []struct {
-		name    string
-		command string
-	}{
-		{name: "empty command", command: "   "},
-		{name: "program does not exist", command: "./does-not-exist-research-server"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			bot := &chatbot{}
-			if err := bot.connect(context.Background(), tt.command); err == nil {
-				t.Error("connect returned no error")
-			}
-		})
-	}
-}
